@@ -5,6 +5,7 @@ import type {
   BeaconRegion,
   BeaconAdvertisingOptions,
   BackgroundScanPeriodOptions,
+  NotificationContentOptions,
 } from './definitions';
 
 export class CapacitorIbeaconWeb extends WebPlugin implements CapacitorIbeaconPlugin {
@@ -73,6 +74,11 @@ export class CapacitorIbeaconWeb extends WebPlugin implements CapacitorIbeaconPl
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   setBackgroundScanPeriod(_options: BackgroundScanPeriodOptions): Promise<void> {
+    throw new Error('Method not implemented on web platform.');
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  setNotificationContent(_options: NotificationContentOptions): Promise<void> {
     throw new Error('Method not implemented on web platform.');
   }
 }

@@ -368,6 +368,48 @@ plugins: {
 }
 ```
 
+#### Customizing the foreground service notification
+
+That foreground service shows a permanent notification for as long as a region is being watched, and
+Android gives no way to hide it. `setNotificationContent()` sets what it says, taking the strings
+from wherever your app's translations already live:
+
+```typescript
+// Before scanning starts - what the service will show when it comes up
+await CapacitorIbeacon.setNotificationContent({
+  title: t('checkin.notification.title'),
+  text: t('checkin.notification.text'),
+  channelName: t('checkin.channel.name'),
+  channelDescription: t('checkin.channel.description'),
+});
+
+// ...and later, while monitoring is live. Only the subtitle changes; the notification
+// updates in place, without restarting the scan.
+await CapacitorIbeacon.setNotificationContent({
+  text: t('checkin.since', { time: '08:14' }),
+});
+```
+
+Every key is optional and independent: omit one to leave that string as it is, or pass `null` to
+reset it to the plugin default. The values are remembered across WebView recreation, so an app that
+sets them at startup keeps them for the life of the service.
+
+`channelName` and `channelDescription` are the exception to updating immediately - Android applies
+those when the channel is next created or updated, so they reach users on the next start of the
+service rather than on the call.
+
+Call this before the first `startMonitoringForRegion()` if you can. Until you do, the notification
+shows the plugin's own defaults - "Beacon Monitoring" / "Scanning for nearby beacons" - which are
+English, and describe beacons rather than whatever your app uses them for.
+
+Where each appears: the **notification title** and **text** are the two lines in the notification
+shade. The **channel name** labels it in Settings > Apps > *your app* > Notifications, and in the
+controls shown when the notification is long-pressed - it is what a user reads when deciding whether
+to mute it. The **channel description** is secondary text on that channel's own settings page only.
+
+The channel's `IMPORTANCE_LOW` applies on first creation only: once it exists, its importance is the
+user's setting to make, and changing the constant will not move it.
+
 ## Events
 
 Listen to beacon events using Capacitor's event system:

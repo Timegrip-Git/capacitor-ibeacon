@@ -47,6 +47,19 @@ public class CapacitorIbeaconPlugin extends Plugin {
     private final String pluginVersion = "8.1.34";
     private static final String FOREGROUND_CHANNEL_ID = "beacon_service_channel";
     private static final int FOREGROUND_NOTIFICATION_ID = 456;
+
+    /*
+      What the notification says until setNotificationContent() says otherwise - deliberately plain,
+      because they describe the plugin rather than any app using it, and an app that leaves them in
+      place is showing its users a notification about beacons.
+
+      There is no localization to be had here: these are the last resort behind a call that an app
+      makes from wherever its own translations live. Anything user-facing should come from there.
+    */
+    private static final String DEFAULT_CHANNEL_NAME = "Beacon Service";
+    private static final String DEFAULT_CHANNEL_DESCRIPTION = "Background beacon monitoring service";
+    private static final String DEFAULT_NOTIFICATION_TITLE = "Beacon Monitoring";
+    private static final String DEFAULT_NOTIFICATION_TEXT = "Scanning for nearby beacons";
     private static final String IBEACON_LAYOUT = "m:2-3=0215,i:4-19,i:20-21,i:22-23,p:24-24";
     private static final String TAG = "CapacitorIbeacon";
 
@@ -101,6 +114,19 @@ public class CapacitorIbeaconPlugin extends Plugin {
     private static RangeNotifier rangeNotifier;
     private static boolean backgroundModeEnabled = false;
     private static boolean foregroundServiceEnabled = false;
+
+    /*
+      Whatever the WebView last set for the notification, or null for "use the default above".
+
+      Static, like the rest of the foreground-service state, because the service outlives the
+      Activity: an app that sets these on startup would otherwise lose them the moment the WebView is
+      recreated, and the notification would silently fall back to the plugin's English defaults while
+      still scanning.
+    */
+    private static volatile String notificationTitleOverride;
+    private static volatile String notificationTextOverride;
+    private static volatile String channelNameOverride;
+    private static volatile String channelDescriptionOverride;
 
     // The instance whose bridge is currently alive, or null while no Activity is up. Scan callbacks
     // are routed through it so they always reach the live WebView, and are dropped when there is none
@@ -751,6 +777,34 @@ public class CapacitorIbeaconPlugin extends Plugin {
         }
     }
 
+    /*
+      Each key is independent and optional: one that is absent leaves that string as it was, and one
+      passed as null resets it to the default. That is what lets a caller change only the
+      subtitle - "checked in at 08:14" - without restating the title every time.
+    */
+    @PluginMethod
+    public void setNotificationContent(PluginCall call) {
+        try {
+            if (call.getData().has("title")) {
+                notificationTitleOverride = call.getString("title");
+            }
+            if (call.getData().has("text")) {
+                notificationTextOverride = call.getString("text");
+            }
+            if (call.getData().has("channelName")) {
+                channelNameOverride = call.getString("channelName");
+            }
+            if (call.getData().has("channelDescription")) {
+                channelDescriptionOverride = call.getString("channelDescription");
+            }
+
+            refreshForegroundNotificationIfRunning();
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Failed to set the notification content", e);
+        }
+    }
+
     @PluginMethod
     public void setBackgroundScanPeriod(PluginCall call) {
         // The same values load() applies, so that omitting one of these does not quietly change it.
@@ -1012,32 +1066,70 @@ public class CapacitorIbeaconPlugin extends Plugin {
         }
 
         try {
-            // Create notification channel for foreground service
-            android.app.NotificationChannel channel = new android.app.NotificationChannel(
-                FOREGROUND_CHANNEL_ID,
-                "Beacon Service",
-                android.app.NotificationManager.IMPORTANCE_LOW
-            );
-            channel.setDescription("Background beacon monitoring service");
-
-            android.app.NotificationManager notificationManager = getContext().getSystemService(android.app.NotificationManager.class);
-            if (notificationManager != null) {
-                notificationManager.createNotificationChannel(channel);
-            }
-
-            // Build notification for foreground service
-            android.app.Notification.Builder builder = new android.app.Notification.Builder(getContext(), FOREGROUND_CHANNEL_ID);
-            builder.setSmallIcon(android.R.drawable.ic_dialog_info);
-            builder.setContentTitle("Beacon Monitoring");
-            builder.setContentText("Scanning for nearby beacons");
+            createOrUpdateNotificationChannel();
 
             // Enable foreground service mode in AltBeacon
-            beaconManager.enableForegroundServiceScanning(builder.build(), FOREGROUND_NOTIFICATION_ID);
+            beaconManager.enableForegroundServiceScanning(buildForegroundNotification(), FOREGROUND_NOTIFICATION_ID);
             foregroundServiceEnabled = true;
             return true;
         } catch (Exception e) {
             android.util.Log.w(TAG, "Foreground service scanning unavailable, continuing without it", e);
             return false;
+        }
+    }
+
+    /*
+      Creating a channel that already exists updates its name and description in place, so this also
+      serves as the way to apply a changed name later. Importance is the exception: the value below
+      applies on first creation only, and after that the user's own setting is what counts.
+    */
+    private void createOrUpdateNotificationChannel() {
+        android.app.NotificationChannel channel = new android.app.NotificationChannel(
+            FOREGROUND_CHANNEL_ID,
+            resolveString(channelNameOverride, DEFAULT_CHANNEL_NAME),
+            android.app.NotificationManager.IMPORTANCE_LOW
+        );
+        channel.setDescription(resolveString(channelDescriptionOverride, DEFAULT_CHANNEL_DESCRIPTION));
+
+        android.app.NotificationManager notificationManager = getContext().getSystemService(android.app.NotificationManager.class);
+        if (notificationManager != null) {
+            notificationManager.createNotificationChannel(channel);
+        }
+    }
+
+    private android.app.Notification buildForegroundNotification() {
+        android.app.Notification.Builder builder = new android.app.Notification.Builder(getContext(), FOREGROUND_CHANNEL_ID);
+        builder.setSmallIcon(android.R.drawable.ic_dialog_info);
+        builder.setContentTitle(resolveString(notificationTitleOverride, DEFAULT_NOTIFICATION_TITLE));
+        builder.setContentText(resolveString(notificationTextOverride, DEFAULT_NOTIFICATION_TEXT));
+        return builder.build();
+    }
+
+    private String resolveString(String override, String fallback) {
+        return override != null ? override : fallback;
+    }
+
+    /*
+      Re-posts the notification under the id the service is already running with, which is how a
+      foreground service's notification is updated in place - there is no AltBeacon call for this,
+      and stopping the service to change its text would drop the scan.
+
+      Silent when no service is running: the new strings are held in the static fields above and the
+      next enableForegroundServiceIfNeeded() picks them up.
+    */
+    private void refreshForegroundNotificationIfRunning() {
+        if (!foregroundServiceEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+
+        try {
+            createOrUpdateNotificationChannel();
+            android.app.NotificationManager notificationManager = getContext().getSystemService(android.app.NotificationManager.class);
+            if (notificationManager != null) {
+                notificationManager.notify(FOREGROUND_NOTIFICATION_ID, buildForegroundNotification());
+            }
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to update the foreground service notification", e);
         }
     }
 

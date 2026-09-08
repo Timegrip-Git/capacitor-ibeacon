@@ -292,6 +292,43 @@ export interface CapacitorIbeaconPlugin extends Plugin {
   setBackgroundScanPeriod(options: BackgroundScanPeriodOptions): Promise<void>;
 
   /**
+   * Set the wording of the Android foreground-service notification (Android only).
+   *
+   * Android 8+ shows a permanent notification for as long as background scanning runs, and gives no
+   * way to hide it. This sets what it says, from wherever your translations already live - it is the
+   * only way to localize it, since the plugin's own defaults are English strings describing beacons.
+   *
+   * Every key is optional and independent: omit one to leave that string unchanged, or pass `null`
+   * to reset it to the plugin default. Calling this while scanning updates the visible notification
+   * immediately - so it can follow app state - and calling it beforehand sets what the service will
+   * show when it starts.
+   *
+   * `channelName` and `channelDescription` are the exception to "immediately": Android applies them
+   * when the notification channel is next created or updated, so a change reaches users on the next
+   * start of the service rather than on this call.
+   *
+   * @param options - The strings to change
+   * @returns Promise that resolves when the content has been set
+   * @throws Error if setting the content fails
+   * @since 8.2.0
+   * @platform Android
+   * @example
+   * ```typescript
+   * // Localized by the app, before scanning starts
+   * await CapacitorIbeacon.setNotificationContent({
+   *   title: t('checkin.notification.title'),
+   *   text: t('checkin.notification.text'),
+   * });
+   *
+   * // ...and later, reflecting live state - only the subtitle changes
+   * await CapacitorIbeacon.setNotificationContent({
+   *   text: t('checkin.since', { time: '08:14' }),
+   * });
+   * ```
+   */
+  setNotificationContent(options: NotificationContentOptions): Promise<void>;
+
+  /**
    * Listen for beacon ranging events.
    *
    * @param eventName - The event name ('didRangeBeacons')
@@ -477,6 +514,37 @@ export interface BackgroundScanPeriodOptions {
    * Default: 30000 (30 seconds)
    */
   betweenScanPeriod?: number;
+}
+
+/**
+ * Wording of the Android foreground-service notification (Android only).
+ *
+ * Each field is optional and independent: omitting one leaves that string as it is, and passing
+ * `null` resets it to the plugin default.
+ */
+export interface NotificationContentOptions {
+  /**
+   * Notification title - the bold first line in the notification shade.
+   */
+  title?: string | null;
+
+  /**
+   * Notification body - the second line, under the title.
+   */
+  text?: string | null;
+
+  /**
+   * Name of the notification channel, shown in Android's notification settings and in the controls
+   * revealed by long-pressing the notification. Applied when the channel is next created or
+   * updated, not on the call itself.
+   */
+  channelName?: string | null;
+
+  /**
+   * Description of the notification channel, shown on that channel's own settings page. Applied
+   * when the channel is next created or updated, not on the call itself.
+   */
+  channelDescription?: string | null;
 }
 
 /**
