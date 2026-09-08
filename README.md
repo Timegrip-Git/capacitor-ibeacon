@@ -402,6 +402,9 @@ Call this before the first `startMonitoringForRegion()` if you can. Until you do
 shows the plugin's own defaults - "Beacon Monitoring" / "Scanning for nearby beacons" - which are
 English, and describe beacons rather than whatever your app uses them for.
 
+Tapping the notification brings the app to the foreground, resuming the existing task rather than
+starting a second copy of it.
+
 Where each appears: the **notification title** and **text** are the two lines in the notification
 shade. The **channel name** labels it in Settings > Apps > *your app* > Notifications, and in the
 controls shown when the notification is long-pressed - it is what a user reads when deciding whether

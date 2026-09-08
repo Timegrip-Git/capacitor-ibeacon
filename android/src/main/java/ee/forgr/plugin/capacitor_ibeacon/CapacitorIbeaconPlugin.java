@@ -1102,7 +1102,46 @@ public class CapacitorIbeaconPlugin extends Plugin {
         builder.setSmallIcon(android.R.drawable.ic_dialog_info);
         builder.setContentTitle(resolveString(notificationTitleOverride, DEFAULT_NOTIFICATION_TITLE));
         builder.setContentText(resolveString(notificationTextOverride, DEFAULT_NOTIFICATION_TEXT));
+
+        android.app.PendingIntent launchIntent = buildLaunchIntent();
+        if (launchIntent != null) {
+            builder.setContentIntent(launchIntent);
+        }
         return builder.build();
+    }
+
+    /*
+      Opens the host app when the notification is tapped, or leaves it inert if the app has no
+      launcher activity to open.
+
+      The launcher entry is asked of the package manager rather than taken from getActivity(), which
+      is null exactly when this matters: the notification is there to be tapped while the app is in
+      the background, and it outlives any particular Activity by design.
+
+      FLAG_ACTIVITY_NEW_TASK because the notification fires from outside an Activity context, and
+      CLEAR_TOP so a tap resumes the task the user already has rather than stacking a second copy of
+      the launcher on top of it.
+    */
+    private android.app.PendingIntent buildLaunchIntent() {
+        try {
+            android.content.Intent intent = getContext().getPackageManager().getLaunchIntentForPackage(getContext().getPackageName());
+            if (intent == null) {
+                return null;
+            }
+            intent.setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+            // FLAG_IMMUTABLE is required from Android 12 on, and nothing here wants the receiver
+            // filling anything in.
+            return android.app.PendingIntent.getActivity(
+                getContext(),
+                0,
+                intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+            );
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Could not build a launch intent for the notification", e);
+            return null;
+        }
     }
 
     private String resolveString(String override, String fallback) {
