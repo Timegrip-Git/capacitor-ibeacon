@@ -99,6 +99,9 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
     private var sessionDiagnosticsTask: Task<Void, Never>?
     private static let alwaysConfiguredKey = "CapacitorIbeacon.alwaysOperationConfigured"
 
+    // Regions stopped while no monitor was open to remove them from - see rememberRemoval().
+    private static let pendingRemovalsKey = "CapacitorIbeacon.pendingRemovals"
+
     // MARK: - Ranging state
 
     /*
@@ -178,6 +181,11 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
     private var applicationObservers: [NSObjectProtocol] = []
     private var protectedDataObserver: NSObjectProtocol?
 
+    // Whether start() has run. The authorization delegate opens a deferred monitor, and it must not
+    // open one for a host that never started the plugin: that would look like monitoring while
+    // lacking everything else start() sets up.
+    private var started = false
+
     override public init() {
         super.init()
         locationManager = CLLocationManager()
@@ -220,6 +228,7 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
         beaconLog("CapacitorIbeacon: authorization %@, accuracy %@, bluetooth-dependent monitoring",
                   getAuthorizationStatus(), hasFullAccuracy() ? "full" : "REDUCED")
 
+        started = true
         observeApplicationState()
         retakeServiceSessionIfConfigured()
         openMonitor()
@@ -239,6 +248,25 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
     */
     private func openMonitor() {
         guard monitorTask == nil else { return }
+
+        /*
+          Not while authorization is undecided, because draining a monitor's events is itself a
+          request for it.
+
+          Iterating CLMonitor.events takes an implicit service session, and a session makes Location
+          Services seek the authorization it needs - so on a fresh install the drain below put the
+          location prompt on screen at launch, over the login page, before anyone had asked for
+          beacons. Only sometimes, too: the session has to be taken while the app counts as in-use,
+          and a Task started from didFinishLaunching races the app becoming active.
+
+          Nothing is lost by waiting. An undecided app is delivered no events and so has none
+          pending, and the monitor is opened from locationManagerDidChangeAuthorization the moment
+          there is an answer - which is before a frontend that asked first gets its own.
+        */
+        if currentAuthorizationStatus() == .notDetermined {
+            beaconLog("CapacitorIbeacon: authorization undecided, deferring monitor until it is answered")
+            return
+        }
 
         if !UIApplication.shared.isProtectedDataAvailable {
             beaconLog("CapacitorIbeacon: protected data unavailable, deferring monitor until first unlock")
@@ -276,9 +304,24 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
                                                 inside: record.lastEvent.state == .satisfied))
             }
 
+            // Stopped while the monitor was not open: removed for real, and before any caller can
+            // reach the monitor - a start for the same identifier must not race its own removal.
+            let removed: Set<String> = await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume(returning: self?.takePendingRemovals() ?? []) }
+            }
+            for identifier in removed { await monitor.remove(identifier) }
+            if !removed.isEmpty {
+                beaconLog("CapacitorIbeacon: removed %d region(s) stopped while the monitor was not open: %@",
+                          removed.count, removed.sorted().joined(separator: ", "))
+            }
+
             DispatchQueue.main.async {
-                self?.monitor = monitor
-                self?.adopt(adopted)
+                guard let self = self else { return }
+                self.monitor = monitor
+                // Taken again for a stop that landed during the removals above. Its own Task removes
+                // it now that the monitor is there; all it needs here is not to be adopted.
+                let stopped = removed.union(self.takePendingRemovals())
+                self.adopt(adopted.filter { !stopped.contains($0.identifier) })
             }
 
             /*
@@ -298,6 +341,32 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
                 beaconLog("CapacitorIbeacon: monitor event stream FAILED: %@", error.localizedDescription)
             }
         }
+    }
+
+    /*
+      A stop that found no monitor is kept until there is one, because the condition it names is
+      still in CLMonitor's persisted records and would be adopted again the moment the monitor opens.
+
+      That matters most for a logout, which stops every region and cannot wait: with the monitor
+      deferred for an undecided authorization, the regions of the user who left would otherwise come
+      back under the next user's grant. Persisted, since the grant may well arrive in a later launch.
+
+      Recorded when the stop is made rather than when its wait for a monitor gives up, so that a
+      monitor opening in between does not adopt the region back.
+    */
+    private func rememberRemoval(_ identifier: String) {
+        var pending = Set(UserDefaults.standard.stringArray(forKey: CapacitorIbeacon.pendingRemovalsKey) ?? [])
+        pending.insert(identifier)
+        UserDefaults.standard.set(pending.sorted(), forKey: CapacitorIbeacon.pendingRemovalsKey)
+        beaconLog("CapacitorIbeacon: stopMonitoring %@ - no monitor open, removal kept for when one is", identifier)
+    }
+
+    private func takePendingRemovals() -> Set<String> {
+        let pending = Set(UserDefaults.standard.stringArray(forKey: CapacitorIbeacon.pendingRemovalsKey) ?? [])
+        if !pending.isEmpty {
+            UserDefaults.standard.removeObject(forKey: CapacitorIbeacon.pendingRemovalsKey)
+        }
+        return pending
     }
 
     private func stopObservingProtectedData() {
@@ -723,6 +792,10 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
         rangingConstraints.removeValue(forKey: identifier)
         reconcileRanging()
 
+        if monitor == nil {
+            rememberRemoval(identifier)
+        }
+
         Task { [weak self] in
             guard let monitor = await self?.awaitMonitor() else { return }
             await monitor.remove(identifier)
@@ -740,7 +813,8 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
             if let monitor = await currentMonitor() { return monitor }
             if attempt < 50 { try? await Task.sleep(nanoseconds: 100_000_000) }
         }
-        beaconLog("CapacitorIbeacon: monitor still unavailable after waiting - is start() called from the AppDelegate?")
+        // Two ways to get here: the monitor is deferred (see openMonitor()), or it was never asked for.
+        beaconLog("CapacitorIbeacon: monitor still unavailable after waiting - is authorization still undecided, or start() not called from the AppDelegate?")
         return nil
     }
 
@@ -1175,6 +1249,12 @@ public class CapacitorIbeacon: NSObject, CLLocationManagerDelegate, CBPeripheral
         // downgrade the user makes in Settings while the app runs arrives here and nowhere else, and
         // it stops monitoring reporting anything without a single other symptom.
         auditMonitoring("authorization changed")
+
+        // Deferred at launch while this was undecided - see openMonitor(), which does nothing when
+        // the monitor is already open.
+        if started, status != .notDetermined {
+            openMonitor()
+        }
 
         /*
           Where always-operation is recorded as configured, for the same reason as the audit above:
